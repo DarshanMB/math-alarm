@@ -26,6 +26,17 @@ public class AlarmService extends Service {
     static final String CH = "alarm_channel";
     public static final String EXTRA_SNOOZED = "is_snoozed";
 
+    // Sound mode constants:
+    // 0 = Phone Default Alarm
+    // 1 = Air Raid Siren (Loud Wail)
+    // 2 = Emergency Klaxon (Dual Tone)
+    // 3 = High-Pitch Piercing Horn
+    // 4 = Police / Ambulance Yelp Sweep
+    // 5 = Submarine Sonar Ping + Pulse
+    // 6 = Rapid Digital Panic Beep
+    // 7 = Heavy Foghorn / Deep Rumble
+    // 8 = Phone Default Ringtone
+
     volatile boolean running = false;
     Thread sirenThread;
     AudioTrack audioTrack;
@@ -108,11 +119,13 @@ public class AlarmService extends Service {
         } catch (Exception ignored) { }
 
         SharedPreferences sp = getSharedPreferences(AlarmStore.PREFS, 0);
-        int soundMode = sp.getInt("sound_mode", 1); // 0=Default, 1=Air Raid Siren, 2=Klaxon, 3=High-Pitch Horn
+        int soundMode = sp.getInt("sound_mode", 1);
         boolean vibrateOn = sp.getBoolean("vibrate", true);
 
         if (soundMode == 0) {
-            startDefaultSound();
+            startSystemTone(RingtoneManager.TYPE_ALARM);
+        } else if (soundMode == 8) {
+            startSystemTone(RingtoneManager.TYPE_RINGTONE);
         } else {
             startSynthesizedSiren(soundMode);
         }
@@ -126,9 +139,10 @@ public class AlarmService extends Service {
         return START_NOT_STICKY;
     }
 
-    void startDefaultSound() {
+    void startSystemTone(int toneType) {
         try {
-            Uri u = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+            Uri u = RingtoneManager.getDefaultUri(toneType);
+            if (u == null) u = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
             if (u == null) u = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
             mp = new MediaPlayer();
             mp.setAudioAttributes(new AudioAttributes.Builder()
@@ -157,7 +171,8 @@ public class AlarmService extends Service {
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                 .build();
-        audioTrack = new AudioTrack(attrs, fmt, Math.max(bufSize, sampleRate), AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE);
+        audioTrack = new AudioTrack(attrs, fmt, Math.max(bufSize, sampleRate),
+                AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE);
         audioTrack.play();
 
         sirenThread = new Thread(() -> {
@@ -167,23 +182,81 @@ public class AlarmService extends Service {
             while (running && audioTrack != null) {
                 for (int i = 0; i < pcm.length; i++) {
                     double t = sampleIndex / (double) sampleRate;
-                    double freq;
-                    if (mode == 2) {
-                        freq = (((int) (t * 4.0)) % 2 == 0) ? 740.0 : 520.0;
-                    } else if (mode == 3) {
-                        boolean gate = (t % 0.35) < 0.22;
-                        freq = gate ? 2450.0 : 0.0;
-                    } else {
-                        double sweep = 0.5 - 0.5 * Math.cos(2.0 * Math.PI * t * 0.45);
-                        freq = 420.0 + sweep * 760.0;
+                    double freq = 0.0;
+                    double amp = 0.92;
+
+                    switch (mode) {
+                        case 2: // Emergency Klaxon (Dual Tone)
+                            freq = (((int) (t * 4.0)) % 2 == 0) ? 740.0 : 520.0;
+                            break;
+
+                        case 3: // High-Pitch Piercing Horn
+                            freq = ((t % 0.35) < 0.22) ? 2450.0 : 0.0;
+                            break;
+
+                        case 4: // Police / Ambulance Yelp Sweep (fast 2.2 Hz sweep)
+                            double yelp = 0.5 - 0.5 * Math.cos(2.0 * Math.PI * t * 2.2);
+                            freq = 580.0 + yelp * 820.0;
+                            break;
+
+                        case 5: { // Submarine Sonar Ping + Pulse
+                            double cycle = t % 1.4;
+                            if (cycle < 0.28) {
+                                freq = 1320.0;
+                                amp = 0.95 * (1.0 - (cycle / 0.28));
+                            } else if (cycle >= 0.7 && cycle < 0.85) {
+                                freq = 660.0;
+                                amp = 0.65;
+                            } else {
+                                freq = 0.0;
+                            }
+                            break;
+                        }
+
+                        case 6: { // Rapid Digital Panic Beep (8 bursts/sec)
+                            double beat = t % 0.125;
+                            freq = (beat < 0.065) ? 1850.0 : 0.0;
+                            break;
+                        }
+
+                        case 7: { // Heavy Foghorn / Deep Rumble (every 2.5s)
+                            double cycle = t % 2.5;
+                            if (cycle < 1.35) {
+                                freq = 145.0;
+                                double fadeIn = Math.min(1.0, cycle / 0.15);
+                                double fadeOut = Math.min(1.0, (1.35 - cycle) / 0.25);
+                                amp = 0.96 * fadeIn * fadeOut;
+                            } else {
+                                freq = 0.0;
+                            }
+                            break;
+                        }
+
+                        case 1:
+                        default: { // Air Raid Siren (Loud Wail)
+                            double sweep = 0.5 - 0.5 * Math.cos(2.0 * Math.PI * t * 0.45);
+                            freq = 420.0 + sweep * 760.0;
+                            break;
+                        }
                     }
+
                     double sample = 0.0;
                     if (freq > 0.0) {
                         phase += (2.0 * Math.PI * freq) / sampleRate;
                         if (phase > 2.0 * Math.PI) phase -= 2.0 * Math.PI;
-                        sample = 0.65 * Math.sin(phase) + 0.35 * Math.sin(3.0 * phase);
+                        if (mode == 7) {
+                            // Deep foghorn with 2nd harmonic warmth
+                            sample = 0.75 * Math.sin(phase) + 0.25 * Math.sin(2.0 * phase);
+                        } else if (mode == 5) {
+                            // Clean bell-like sonar ping
+                            sample = Math.sin(phase);
+                        } else {
+                            // Sharp harmonic blend for cut-through loudness
+                            sample = 0.65 * Math.sin(phase) + 0.35 * Math.sin(3.0 * phase);
+                        }
                     }
-                    pcm[i] = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, sample * Short.MAX_VALUE * 0.92));
+                    pcm[i] = (short) Math.max(Short.MIN_VALUE,
+                            Math.min(Short.MAX_VALUE, sample * Short.MAX_VALUE * amp));
                     sampleIndex++;
                 }
                 if (!running || audioTrack == null) break;
