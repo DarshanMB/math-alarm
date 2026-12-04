@@ -95,7 +95,6 @@ public class MainActivity extends Activity {
         root.setPadding(dp(16), dp(20), dp(16), dp(28));
         sv.addView(root);
 
-        // Header with AI-style vector logo + title
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -125,7 +124,6 @@ public class MainActivity extends Activity {
         header.addView(titleCol);
         root.addView(header);
 
-        // Next alarm banner
         nextBanner = new TextView(this);
         nextBanner.setTextColor(Color.WHITE);
         nextBanner.setTextSize(14);
@@ -133,7 +131,6 @@ public class MainActivity extends Activity {
         nextBanner.setBackground(cardBg(CARD_BG, Color.parseColor("#27344D"), 12));
         root.addView(nextBanner);
 
-        // Action buttons row
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setPadding(0, dp(12), 0, dp(6));
@@ -165,13 +162,11 @@ public class MainActivity extends Activity {
 
         root.addView(actions);
 
-        // Alarms list
         list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(0, dp(6), 0, dp(8));
         root.addView(list);
 
-        // Settings card
         LinearLayout cfg = new LinearLayout(this);
         cfg.setOrientation(LinearLayout.VERTICAL);
         cfg.setPadding(dp(14), dp(12), dp(14), dp(16));
@@ -241,4 +236,92 @@ public class MainActivity extends Activity {
 
     void updateNextBanner(List<AlarmStore.Alarm> alarms) {
         long earliest = Long.MAX_VALUE;
-        AlarmStore.Alarm nextAlarm
+        AlarmStore.Alarm nextAlarm = null;
+        for (AlarmStore.Alarm a : alarms) {
+            if (!a.on) continue;
+            long t = AlarmStore.computeNextMillis(a);
+            if (t < earliest) {
+                earliest = t;
+                nextAlarm = a;
+            }
+        }
+        if (nextAlarm == null) {
+            nextBanner.setText("No active daily alarms");
+        } else {
+            long mins = Math.max(0, (earliest - System.currentTimeMillis()) / 60000);
+            nextBanner.setText(String.format(Locale.US, "Next alarm: %s  •  in %dh %dm",
+                    fmt(nextAlarm.h, nextAlarm.m), mins / 60, mins % 60));
+        }
+    }
+
+    void refresh() {
+        list.removeAllViews();
+        final List<AlarmStore.Alarm> alarms = AlarmStore.load(this);
+        updateNextBanner(alarms);
+
+        for (final AlarmStore.Alarm a : alarms) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(14), dp(12), dp(12), dp(12));
+            row.setBackground(cardBg(CARD_BG, a.on ? Color.parseColor("#35486B") : Color.parseColor("#1D2638"), 12));
+
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rowLp.setMargins(0, 0, 0, dp(8));
+
+            LinearLayout timeCol = new LinearLayout(this);
+            timeCol.setOrientation(LinearLayout.VERTICAL);
+
+            TextView t = new TextView(this);
+            t.setText(fmt(a.h, a.m));
+            t.setTextColor(a.on ? Color.WHITE : TEXT_MUTED);
+            t.setTextSize(28);
+            t.setTypeface(null, android.graphics.Typeface.BOLD);
+            t.setOnClickListener(v -> new TimePickerDialog(this, (tp, h, m) -> {
+                a.h = h; a.m = m;
+                AlarmStore.save(this, alarms);
+                if (a.on) toastIn(AlarmStore.schedule(this, a));
+                refresh();
+            }, a.h, a.m, false).show());
+            timeCol.addView(t);
+
+            TextView rep = new TextView(this);
+            rep.setText("Daily • Tap time to edit");
+            rep.setTextColor(TEXT_MUTED);
+            rep.setTextSize(12);
+            timeCol.addView(rep);
+
+            row.addView(timeCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            Switch sw = new Switch(this);
+            sw.setChecked(a.on);
+            sw.setOnCheckedChangeListener((bv, on) -> {
+                a.on = on;
+                AlarmStore.save(this, alarms);
+                if (on) toastIn(AlarmStore.schedule(this, a));
+                else AlarmStore.cancel(this, a);
+                updateNextBanner(alarms);
+            });
+            row.addView(sw);
+
+            Button del = new Button(this);
+            del.setText("Delete");
+            del.setTextColor(Color.WHITE);
+            del.setBackground(cardBg(Color.parseColor("#2B3344"), Color.TRANSPARENT, 8));
+            del.setPadding(dp(10), dp(4), dp(10), dp(4));
+            LinearLayout.LayoutParams delLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(36));
+            delLp.setMargins(dp(8), 0, 0, 0);
+            del.setOnClickListener(v -> {
+                AlarmStore.cancel(this, a);
+                alarms.remove(a);
+                AlarmStore.save(this, alarms);
+                refresh();
+            });
+            row.addView(del, delLp);
+
+            list.addView(row, rowLp);
+        }
+    }
+}
