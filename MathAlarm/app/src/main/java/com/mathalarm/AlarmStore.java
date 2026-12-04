@@ -56,19 +56,39 @@ public class AlarmStore {
         return PendingIntent.getBroadcast(c, id, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
-    /** Schedules the next occurrence (daily). Returns trigger time in millis. */
-    public static long schedule(Context c, Alarm a) {
-        AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+    public static long computeNextMillis(Alarm a) {
         Calendar cal = Calendar.getInstance();
         cal.set(Calendar.HOUR_OF_DAY, a.h);
         cal.set(Calendar.MINUTE, a.m);
         cal.set(Calendar.SECOND, 0);
         cal.set(Calendar.MILLISECOND, 0);
-        if (cal.getTimeInMillis() <= System.currentTimeMillis() + 1000) cal.add(Calendar.DAY_OF_YEAR, 1);
+        if (cal.getTimeInMillis() <= System.currentTimeMillis() + 1000) {
+            cal.add(Calendar.DAY_OF_YEAR, 1);
+        }
+        return cal.getTimeInMillis();
+    }
+
+    /** Schedules the next occurrence (daily). Returns trigger time in millis. */
+    public static long schedule(Context c, Alarm a) {
+        AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+        long when = computeNextMillis(a);
         PendingIntent show = PendingIntent.getActivity(c, 0, new Intent(c, MainActivity.class),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        am.setAlarmClock(new AlarmManager.AlarmClockInfo(cal.getTimeInMillis(), show), pi(c, a.id));
-        return cal.getTimeInMillis();
+        am.setAlarmClock(new AlarmManager.AlarmClockInfo(when, show), pi(c, a.id));
+        return when;
+    }
+
+    /** Schedules a snooze ring in `minutes` minutes. */
+    public static void scheduleSnooze(Context c, int minutes) {
+        AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+        long when = System.currentTimeMillis() + minutes * 60_000L;
+        Intent i = new Intent(c, AlarmReceiver.class);
+        i.putExtra("snooze", true);
+        PendingIntent snoozePi = PendingIntent.getBroadcast(c, 99999, i,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent show = PendingIntent.getActivity(c, 0, new Intent(c, MainActivity.class),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        am.setAlarmClock(new AlarmManager.AlarmClockInfo(when, show), snoozePi);
     }
 
     public static void cancel(Context c, Alarm a) {
